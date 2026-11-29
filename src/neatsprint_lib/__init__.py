@@ -12,6 +12,7 @@ from neatsprint_lib.ids import new_id
 from neatsprint_lib.settings import ServiceSettings
 
 __all__ = ["ApiError", "ServiceSettings", "new_id"]
-__version__ = "0.6.1"
+__version__ = "0.6.2"
+
 
 

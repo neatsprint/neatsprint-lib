@@ -12,6 +12,7 @@ Shared runtime library for NeatSprint FastAPI services.
 | `db` | Async engine/session factory, base model mixins, tenant-scoped repository |
 | `ids` | UUIDv7 helpers |
 | `idempotency` | `Idempotency-Key` replay/conflict helpers for mutating endpoints |
+| `authz` | Route-registration guard: every route declares a permission, authentication or public entry |
 
 ## Install
 

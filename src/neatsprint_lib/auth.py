@@ -141,7 +141,14 @@ def require_permission(code: str) -> Any:
             )
         return principal
 
+    marker: Any = dependency
+    marker.__permission__ = code
     return dependency
+
+
+# Marks routes that only require an authenticated principal and scope the resource in
+# the handler. The route-registration test treats this as a declaration.
+setattr(get_principal, "__permission__", "authenticated")  # noqa: B010
 
 
 def require_any_permission(*codes: str) -> Any:

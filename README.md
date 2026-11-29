@@ -11,6 +11,7 @@ Shared runtime library for NeatSprint FastAPI services.
 | `api` | `/healthz`, `/readyz`, `/metrics`, request metrics middleware |
 | `db` | Async engine/session factory, base model mixins, tenant-scoped repository |
 | `ids` | UUIDv7 helpers |
+| `idempotency` | `Idempotency-Key` replay/conflict helpers for mutating endpoints |
 
 ## Install
 

@@ -66,6 +66,7 @@ def _problem(
     title: str,
     detail: str | None = None,
     errors: list[dict[str, str]] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None)
     body = ProblemDetail(
@@ -82,6 +83,7 @@ def _problem(
         status_code=status,
         content=body.model_dump(mode="json", exclude_none=True),
         media_type="application/problem+json",
+        headers=headers,
     )
 
 
@@ -97,6 +99,7 @@ def install_error_handlers(app: FastAPI) -> None:
             title=exc.title,
             detail=exc.detail,
             errors=exc.errors,
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

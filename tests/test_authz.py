@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 
 from neatsprint_lib.auth import Principal, get_principal, require_permission
 from neatsprint_lib.authz import (
@@ -96,6 +96,26 @@ def test_all_declared_routes_pass() -> None:
     ]
 
     assert_authorised_routes(app, public_paths={"/public"})
+
+
+def test_included_router_routes_are_inspected() -> None:
+    app = FastAPI()
+    router = APIRouter()
+    view = require_permission("router:item:view")
+
+    @router.get("/guarded")
+    async def included_guarded(_: Principal = Depends(view)) -> dict[str, str]:
+        return {"ok": "yes"}
+
+    @router.get("/open")
+    async def included_open() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    app.include_router(router, prefix="/api/v1")
+
+    offenders = unauthorised_routes(app)
+
+    assert [route.path for route in offenders] == ["/api/v1/open"]
 
 
 def test_get_principal_marker_is_stable() -> None:

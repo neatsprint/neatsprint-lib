@@ -118,3 +118,42 @@ async def test_import_rejects_a_table_that_is_not_tenant_owned() -> None:
 async def _lines(*items: bytes):
     for item in items:
         yield item
+
+class _CaptureSession:
+    """Minimal session double: records batched inserts."""
+
+    def __init__(self) -> None:
+        self.info: dict[str, str] = {}
+        self.rows: list[dict[str, object]] = []
+
+    async def execute(self, _statement: object, params: object = None) -> None:
+        if isinstance(params, list):
+            self.rows.extend(params)
+
+
+@pytest.mark.asyncio
+async def test_import_handles_lines_split_across_chunks() -> None:
+    metadata = _metadata()
+    first = tenancy._line("projects", {
+        "id": uuid.uuid4(),
+        "tenant_id": uuid.uuid4(),
+        "name": "Split",
+        "created_at": datetime(2026, 12, 12, tzinfo=UTC).isoformat(),
+    })
+    second = tenancy._line("items", {"id": uuid.uuid4(), "tenant_id": uuid.uuid4()})
+    stream = first + second
+
+    async def chunks():
+        yield stream[:20]
+        yield stream[20:70]
+        yield stream[70:]
+
+    session = _CaptureSession()
+    counts = await tenancy.import_tenant(
+        session,  # type: ignore[arg-type]
+        uuid.uuid4(),
+        chunks(),
+        metadata=metadata,
+    )
+    assert counts == {"projects": 1, "items": 1}
+    assert len(session.rows) == 2

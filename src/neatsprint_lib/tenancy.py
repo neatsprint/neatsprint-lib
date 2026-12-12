@@ -138,10 +138,11 @@ async def import_tenant(
             counts[current.name] = counts.get(current.name, 0) + len(batch)
         batch = []
 
-    async for raw in lines:
-        text = raw.strip() if isinstance(raw, bytes) else bytes(raw).strip()
+    async def handle(raw: bytes) -> None:
+        nonlocal current
+        text = raw.strip()
         if not text:
-            continue
+            return
         payload = json.loads(text)
         name = payload.get("t")
         table = tables.get(name)
@@ -161,6 +162,16 @@ async def import_tenant(
         batch.append(row)
         if len(batch) >= BATCH_SIZE:
             await flush()
+
+    # HTTP chunks do not respect line boundaries: buffer until a newline before parsing.
+    buffer = bytearray()
+    async for chunk in lines:
+        buffer.extend(chunk)
+        while (index := buffer.find(b"\n")) >= 0:
+            await handle(bytes(buffer[:index]))
+            del buffer[: index + 1]
+    if buffer.strip():
+        await handle(bytes(buffer))
     await flush()
     return counts
 

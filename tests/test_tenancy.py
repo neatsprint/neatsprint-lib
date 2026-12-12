@@ -34,6 +34,12 @@ def _metadata() -> MetaData:
         Column("points", Integer, nullable=True),
     )
     Table(
+        "item_tags",
+        metadata,
+        Column("item_id", PG_UUID(as_uuid=True), ForeignKey("items.id"), primary_key=True),
+        Column("tag", String(32), primary_key=True),
+    )
+    Table(
         "plans",
         metadata,
         Column("code", String(24), primary_key=True),
@@ -44,8 +50,15 @@ def _metadata() -> MetaData:
 
 def test_only_tenant_tables_are_selected() -> None:
     names = [table.name for table in tenancy.tenant_tables(_metadata())]
-    assert names == ["projects", "items"]
+    assert names == ["projects", "items", "item_tags"]
     assert "plans" not in names
+
+
+def test_children_without_tenant_column_belong_to_the_plan() -> None:
+    plan = {entry.table.name: entry for entry in tenancy.tenant_plan(_metadata())}
+    assert plan["item_tags"].parent is not None
+    assert plan["item_tags"].parent.name == "items"
+    assert plan["items"].parent is None
 
 
 def test_values_round_trip_through_json() -> None:

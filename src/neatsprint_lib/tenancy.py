@@ -21,6 +21,7 @@ import base64
 import json
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
@@ -28,6 +29,7 @@ from typing import Any
 from sqlalchemy import Column, MetaData, Table, delete, insert, select
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.sqltypes import Date, DateTime, LargeBinary, Numeric, Time
 
 from neatsprint_lib.db import bind_tenant
@@ -36,9 +38,61 @@ TENANT_COLUMN = "tenant_id"
 BATCH_SIZE = 500
 
 
+@dataclass(frozen=True)
+class TenantTable:
+    """One table in a tenant snapshot.
+
+    ``parent`` is set for tables that carry no ``tenant_id`` of their own and belong to a tenant
+    through a single-column foreign key (credentials, role assignments, device commands, ...).
+    Such rows are selected through the parent's tenant filter.
+    """
+
+    table: Table
+    parent: Table | None = None
+    link: Column[Any] | None = None
+
+
+def tenant_plan(metadata: MetaData) -> list[TenantTable]:
+    """Every table holding a tenant's data, in dependency order (parents first).
+
+    Seeds are tables with ``tenant_id``. Tables with a single-column foreign key to a seed are
+    included as children, because dropping them would either lose identity (credentials, role
+    assignments, MFA) or leak rows on purge (device commands, audit details).
+    """
+    ordered = metadata.sorted_tables
+    seeds = [table for table in ordered if TENANT_COLUMN in table.c]
+    seed_names = {table.name for table in seeds}
+    plan: list[TenantTable] = [TenantTable(table=table) for table in seeds]
+    for table in ordered:
+        if table.name in seed_names:
+            continue
+        for constraint in table.foreign_key_constraints:
+            columns = list(constraint.columns)
+            if len(columns) != 1:
+                continue
+            referred = constraint.referred_table
+            if referred.name in seed_names:
+                plan.append(
+                    TenantTable(table=table, parent=referred, link=columns[0])
+                )
+                break
+    order = {table.name: index for index, table in enumerate(ordered)}
+    return sorted(plan, key=lambda item: order[item.table.name])
+
+
 def tenant_tables(metadata: MetaData) -> list[Table]:
-    """Tenant-owned tables in dependency order (parents first)."""
-    return [table for table in metadata.sorted_tables if TENANT_COLUMN in table.c]
+    """Tenant-owned tables (including FK children) in dependency order."""
+    return [item.table for item in tenant_plan(metadata)]
+
+
+def _predicate(entry: TenantTable, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    if entry.parent is None:
+        return entry.table.c[TENANT_COLUMN] == tenant_id
+    assert entry.link is not None
+    parents = select(entry.link.column).where(
+        entry.parent.c[TENANT_COLUMN] == tenant_id
+    )
+    return entry.link.in_(parents)
 
 
 def _encode(value: Any) -> Any:
@@ -105,14 +159,14 @@ async def export_tenant(
     """Yield the tenant's rows as NDJSON, one line per row, ordered by table dependency."""
     bind_tenant(session, tenant_id)
     skipped = set(exclude)
-    for table in tenant_tables(metadata):
-        if table.name in skipped:
+    for entry in tenant_plan(metadata):
+        if entry.table.name in skipped:
             continue
         result = await session.stream(
-            select(table).where(table.c[TENANT_COLUMN] == tenant_id)
+            select(entry.table).where(_predicate(entry, tenant_id))
         )
         async for row in result.mappings():
-            yield _line(table.name, dict(row))
+            yield _line(entry.table.name, dict(row))
 
 
 async def import_tenant(
@@ -126,7 +180,7 @@ async def import_tenant(
     """Insert NDJSON rows for one tenant. Raises on unknown tables or duplicate keys."""
     bind_tenant(session, tenant_id)
     skipped = set(exclude)
-    tables = {table.name: table for table in metadata.sorted_tables}
+    allowed = {entry.table.name: entry for entry in tenant_plan(metadata)}
     counts: dict[str, int] = {}
     batch: list[dict[str, Any]] = []
     current: Table | None = None
@@ -145,9 +199,10 @@ async def import_tenant(
             return
         payload = json.loads(text)
         name = payload.get("t")
-        table = tables.get(name)
-        if table is None or name in skipped or TENANT_COLUMN not in table.c:
+        entry = allowed.get(name)
+        if entry is None or name in skipped:
             raise ValueError(f"Unexpected table in archive: {name!r}")
+        table = entry.table
         if current is not None and table.name != current.name:
             await flush()
         current = table
@@ -158,7 +213,8 @@ async def import_tenant(
             if column is None:
                 raise ValueError(f"Unexpected column {name}.{column_name}")
             row[column_name] = _decode(value, column)
-        row[TENANT_COLUMN] = tenant_id
+        if TENANT_COLUMN in table.c:
+            row[TENANT_COLUMN] = tenant_id
         batch.append(row)
         if len(batch) >= BATCH_SIZE:
             await flush()
@@ -187,13 +243,13 @@ async def purge_tenant(
     bind_tenant(session, tenant_id)
     skipped = set(exclude)
     counts: dict[str, int] = {}
-    for table in reversed(tenant_tables(metadata)):
-        if table.name in skipped:
+    for entry in reversed(tenant_plan(metadata)):
+        if entry.table.name in skipped:
             continue
         result = await session.execute(
-            delete(table).where(table.c[TENANT_COLUMN] == tenant_id)
+            delete(entry.table).where(_predicate(entry, tenant_id))
         )
-        counts[table.name] = int(getattr(result, "rowcount", 0) or 0)
+        counts[entry.table.name] = int(getattr(result, "rowcount", 0) or 0)
     return counts
 
 
@@ -210,13 +266,13 @@ async def tenant_row_counts(
     bind_tenant(session, tenant_id)
     skipped = set(exclude)
     counts: dict[str, int] = {}
-    for table in tenant_tables(metadata):
-        if table.name in skipped:
+    for entry in tenant_plan(metadata):
+        if entry.table.name in skipped:
             continue
         total = await session.scalar(
-            select(func.count()).select_from(table).where(
-                table.c[TENANT_COLUMN] == tenant_id
+            select(func.count()).select_from(entry.table).where(
+                _predicate(entry, tenant_id)
             )
         )
-        counts[table.name] = int(total or 0)
+        counts[entry.table.name] = int(total or 0)
     return counts

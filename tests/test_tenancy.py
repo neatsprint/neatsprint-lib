@@ -59,6 +59,8 @@ def test_children_without_tenant_column_belong_to_the_plan() -> None:
     assert plan["item_tags"].parent is not None
     assert plan["item_tags"].parent.name == "items"
     assert plan["items"].parent is None
+    predicate = tenancy._predicate(plan["item_tags"], uuid.uuid4())
+    assert "item_tags" in str(predicate.compile(compile_kwargs={"literal_binds": True}))
 
 
 def test_values_round_trip_through_json() -> None:

@@ -89,7 +89,8 @@ def _predicate(entry: TenantTable, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     if entry.parent is None:
         return entry.table.c[TENANT_COLUMN] == tenant_id
     assert entry.link is not None
-    parents = select(entry.link.column).where(
+    parent_key = next(iter(entry.link.foreign_keys)).column
+    parents = select(parent_key).where(
         entry.parent.c[TENANT_COLUMN] == tenant_id
     )
     return entry.link.in_(parents)

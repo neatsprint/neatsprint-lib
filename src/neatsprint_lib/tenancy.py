@@ -105,6 +105,8 @@ def _encode(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, Decimal):
         return str(value)
+    if hasattr(value, "tolist") and callable(value.tolist):
+        return _encode(value.tolist())
     if isinstance(value, (bytes, bytearray, memoryview)):
         return {"$b64": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, dict):
@@ -142,7 +144,15 @@ def _decode(value: Any, column: Column[Any]) -> Any:
         return Decimal(value) if isinstance(value, str) else value
     if isinstance(column_type, LargeBinary):
         return base64.b64decode(value["$b64"]) if isinstance(value, dict) else value
+    if "VECTOR" in type(column_type).__name__.upper():
+        return _decode_vector(value)
     return _decode_json(value)
+
+
+def _decode_vector(value: Any) -> list[float]:
+    if isinstance(value, str):
+        return [float(item) for item in value.strip("[]").split(",") if item.strip()]
+    return [float(item) for item in value]
 
 
 def _line(table: str, row: dict[str, Any]) -> bytes:

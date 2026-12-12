@@ -104,6 +104,19 @@ def test_nested_json_with_binary_marker_is_decoded() -> None:
     assert decoded == {"inner": b"\x00\x01"}
 
 
+class _Array:
+    def __init__(self, values: list[float]) -> None:
+        self._values = values
+
+    def tolist(self) -> list[float]:
+        return self._values
+
+
+def test_vector_like_values_are_encoded_as_lists() -> None:
+    encoded = tenancy._encode({"embedding": _Array([0.5, 0.25])})
+    assert encoded == {"embedding": [0.5, 0.25]}
+
+
 def test_line_format_is_one_object_per_row() -> None:
     text = tenancy._line("items", {"id": uuid.uuid4(), "payload": {"key": "value"}})
     assert text.endswith(b"\n")

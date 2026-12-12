@@ -1,0 +1,120 @@
+"""Round-trip and ordering tests for the tenant export primitives."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, MetaData, String, Table
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from neatsprint_lib import tenancy
+
+
+def _metadata() -> MetaData:
+    metadata = MetaData()
+    Table(
+        "projects",
+        metadata,
+        Column("id", PG_UUID(as_uuid=True), primary_key=True),
+        Column("tenant_id", PG_UUID(as_uuid=True), nullable=False),
+        Column("name", String(80), nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False),
+    )
+    Table(
+        "items",
+        metadata,
+        Column("id", PG_UUID(as_uuid=True), primary_key=True),
+        Column("tenant_id", PG_UUID(as_uuid=True), nullable=False),
+        Column("project_id", PG_UUID(as_uuid=True), ForeignKey("projects.id"), nullable=True),
+        Column("payload", JSON, nullable=True),
+        Column("points", Integer, nullable=True),
+    )
+    Table(
+        "plans",
+        metadata,
+        Column("code", String(24), primary_key=True),
+        Column("max_users", Integer, nullable=False),
+    )
+    return metadata
+
+
+def test_only_tenant_tables_are_selected() -> None:
+    names = [table.name for table in tenancy.tenant_tables(_metadata())]
+    assert names == ["projects", "items"]
+    assert "plans" not in names
+
+
+def test_values_round_trip_through_json() -> None:
+    identifier = uuid.uuid4()
+    moment = datetime(2026, 12, 12, 10, 15, tzinfo=UTC)
+    encoded = tenancy._encode(
+        {
+            "id": identifier,
+            "when": moment,
+            "amount": Decimal("12.50"),
+            "blob": b"\x00\x01",
+            "tags": ["a", identifier],
+            "missing": None,
+        }
+    )
+    decoded = json.loads(json.dumps(encoded))
+    assert decoded["id"] == str(identifier)
+    assert decoded["when"] == moment.isoformat()
+    assert decoded["amount"] == "12.50"
+    assert decoded["blob"] == {"$b64": "AAE="}
+    assert decoded["tags"] == ["a", str(identifier)]
+
+
+def test_decoding_restores_types_by_column() -> None:
+    metadata = _metadata()
+    projects = metadata.tables["projects"]
+    value = {
+        "id": str(uuid.uuid4()),
+        "tenant_id": str(uuid.uuid4()),
+        "name": "Launch",
+        "created_at": "2026-12-12T10:15:00+00:00",
+    }
+    row = {key: tenancy._decode(item, projects.c[key]) for key, item in value.items()}
+    assert isinstance(row["id"], uuid.UUID)
+    assert isinstance(row["created_at"], datetime)
+    assert row["name"] == "Launch"
+
+
+def test_nested_json_with_binary_marker_is_decoded() -> None:
+    decoded = tenancy._decode_json({"inner": {"$b64": "AAE="}})
+    assert decoded == {"inner": b"\x00\x01"}
+
+
+def test_line_format_is_one_object_per_row() -> None:
+    text = tenancy._line("items", {"id": uuid.uuid4(), "payload": {"key": "value"}})
+    assert text.endswith(b"\n")
+    payload = json.loads(text)
+    assert payload["t"] == "items"
+    assert payload["v"]["payload"] == {"key": "value"}
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_a_table_that_is_not_tenant_owned() -> None:
+    class Session:
+        info: dict[str, str] = {}
+
+        async def execute(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    line = tenancy._line("plans", {"code": "TEAM", "max_users": 10})
+    with pytest.raises(ValueError, match="Unexpected table"):
+        await tenancy.import_tenant(
+            Session(),  # type: ignore[arg-type]
+            uuid.uuid4(),
+            _lines(line),
+            metadata=_metadata(),
+        )
+
+
+async def _lines(*items: bytes):
+    for item in items:
+        yield item
